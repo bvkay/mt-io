@@ -449,6 +449,12 @@ def _segments_to_channel_ts(
     """
     Make one ChannelTS per segment, each starting at its own GPS stamp.
 
+    The channel, run and station metadata and the channel response come
+    from the file header, the recmeta.json and the calibration files, which
+    are the same for every segment of the file, so they are built once per
+    file. Each segment gets its own copy of the channel metadata and of the
+    response; ChannelTS copies the run and station metadata it is given.
+
     Parameters
     ----------
     reader : DecimatedSegmentedReader or DecimatedSegmentCollection
@@ -463,9 +469,18 @@ def _segments_to_channel_ts(
     list[ChannelTS]
         One ChannelTS per segment, in file order
     """
+    segments = _read_segments(reader)
+    if not segments:
+        return []
+
+    file_ch_metadata = reader._update_channel_metadata_from_recmeta()
+    run_metadata = reader.run_metadata
+    station_metadata = reader.station_metadata
+    channel_response = reader.get_channel_response(rxcal_fn=rxcal_fn, scal_fn=scal_fn)
+
     seq_list = []
-    for segment in _read_segments(reader):
-        ch_metadata = reader._update_channel_metadata_from_recmeta()
+    for segment in segments:
+        ch_metadata = file_ch_metadata.copy()
         if segment.segment_start_time is not None:
             ch_metadata.time_period.start = segment.segment_start_time.isoformat()
         if segment.segment_end_time is not None:
@@ -476,11 +491,9 @@ def _segments_to_channel_ts(
                 channel_type=ch_metadata.type,
                 data=segment.data,
                 channel_metadata=ch_metadata,
-                run_metadata=reader.run_metadata,
-                station_metadata=reader.station_metadata,
-                channel_response=reader.get_channel_response(
-                    rxcal_fn=rxcal_fn, scal_fn=scal_fn
-                ),
+                run_metadata=run_metadata,
+                station_metadata=station_metadata,
+                channel_response=channel_response.copy(),
             )
         )
     return seq_list

@@ -10,10 +10,12 @@ mean) followed by its float32 samples.
 import json
 import struct
 from pathlib import Path
+from unittest.mock import patch
 
 import numpy as np
 import pytest
 from mt_metadata.common.mttime import MTime
+from mt_timeseries import ChannelTS
 
 from mt_io.phoenix import open_phoenix, PhoenixCollection, read_phoenix
 from mt_io.phoenix.readers.segmented.decimated_segmented_reader import (
@@ -188,6 +190,81 @@ class TestEveryBurst:
             DecimatedSegmentCollection(two_bursts),
         ):
             assert len(reader.read_segments(metadata_only=True)) == 2
+
+
+def channel_ts_per_burst(reader, segment) -> ChannelTS:
+    """A burst's ChannelTS with its metadata and response built for it alone"""
+    ch_metadata = reader._update_channel_metadata_from_recmeta()
+    ch_metadata.time_period.start = segment.segment_start_time.isoformat()
+    ch_metadata.time_period.end = segment.segment_end_time.isoformat()
+    return ChannelTS(
+        channel_type=ch_metadata.type,
+        data=segment.data,
+        channel_metadata=ch_metadata,
+        run_metadata=reader.run_metadata,
+        station_metadata=reader.station_metadata,
+        channel_response=reader.get_channel_response(),
+    )
+
+
+class TestMetadataOncePerFile:
+    @pytest.fixture
+    def three_bursts(self, tmp_path):
+        station = write_station(tmp_path / "10128_2021-04-27-032436")
+        return write_td24k(
+            station / "0" / f"10128_{RECORDING_ID:08X}_0_00000001.td_24k",
+            [FIRST_BURST, FIRST_BURST + 30, FIRST_BURST + 60],
+        )
+
+    @pytest.mark.parametrize(
+        "make_reader", [open_phoenix, DecimatedSegmentCollection], ids=["reader", "collection"]
+    )
+    def test_built_once_per_file(self, three_bursts, make_reader):
+        """The response and the station metadata are built once, not per burst"""
+        reader = make_reader(three_bursts)
+        cls = type(reader)
+        with patch.object(
+            cls, "get_channel_response", autospec=True, side_effect=cls.get_channel_response
+        ) as response, patch.object(
+            cls,
+            "_update_station_metadata_from_recmeta",
+            autospec=True,
+            side_effect=cls._update_station_metadata_from_recmeta,
+        ) as station:
+            bursts = reader.to_channel_ts()
+        assert len(bursts) == 3
+        assert response.call_count == 1
+        assert station.call_count == 1
+
+    @pytest.mark.parametrize(
+        "make_reader", [open_phoenix, DecimatedSegmentCollection], ids=["reader", "collection"]
+    )
+    def test_same_as_built_per_burst(self, three_bursts, make_reader):
+        """Every burst's metadata and response are those built for it alone"""
+        reader = make_reader(three_bursts)
+        bursts = reader.to_channel_ts()
+        segments = reader.read_segments()
+        assert len(bursts) == len(segments) == 3
+        for ch, segment in zip(bursts, segments):
+            expected = channel_ts_per_burst(reader, segment)
+            assert ch.channel_metadata.to_dict() == expected.channel_metadata.to_dict()
+            assert ch.run_metadata.to_dict() == expected.run_metadata.to_dict()
+            assert ch.station_metadata.to_dict() == expected.station_metadata.to_dict()
+            assert ch.channel_response == expected.channel_response
+            assert ch.channel_response.names == expected.channel_response.names
+            np.testing.assert_array_equal(ch.ts, expected.ts)
+        starts = [ch.channel_metadata.time_period.start for ch in bursts]
+        assert len(set(starts)) == 3
+
+    def test_bursts_hold_their_own_objects(self, three_bursts):
+        """A change to one burst's metadata or response leaves the others"""
+        bursts = read_phoenix(three_bursts)
+        assert bursts[0].channel_response is not bursts[1].channel_response
+        assert bursts[0].channel_metadata is not bursts[1].channel_metadata
+        bursts[0].channel_response.filters_list[0].name = "changed"
+        bursts[0].channel_metadata.filters[0].applied = True
+        assert bursts[1].channel_response.filters_list[0].name != "changed"
+        assert bursts[1].channel_metadata.filters[0].applied is False
 
 
 def burst_file(station: Path, channel: int, sequence: int) -> Path:
