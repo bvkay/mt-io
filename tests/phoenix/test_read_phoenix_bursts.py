@@ -17,7 +17,12 @@ import pytest
 from mt_metadata.common.mttime import MTime
 from mt_timeseries import ChannelTS
 
-from mt_io.phoenix import open_phoenix, PhoenixCollection, read_phoenix
+from mt_io.phoenix import (
+    open_phoenix,
+    PhoenixCollection,
+    PhoenixReceiverMetadata,
+    read_phoenix,
+)
 from mt_io.phoenix.readers.segmented.decimated_segmented_reader import (
     DecimatedSegmentCollection,
     Segment,
@@ -330,6 +335,74 @@ class TestCollectionBursts:
                 assert len(run_df) == 1
                 start = MTime(time_stamp=run_df.start.iloc[0])
                 assert start == MTime(time_stamp=first + 30 * k, gps_time=True)
+
+
+class TestInventoryReadsIdsOncePerFolder:
+    @staticmethod
+    def _counting(name, calls):
+        """A property that counts its calls and gives what the original gives"""
+        original = getattr(PhoenixReceiverMetadata, name)
+
+        def fget(self):
+            calls[name] = calls.get(name, 0) + 1
+            return original.fget(self)
+
+        return property(fget)
+
+    def test_ids_read_once_per_folder(self, tmp_path):
+        """The station and survey metadata are built once a folder, not a row"""
+        for name in ("MT001", "MT002"):
+            station = write_station(tmp_path / name, station=name)
+            write_td24k(burst_file(station, 0, 1), [FIRST_BURST, FIRST_BURST + 30])
+            write_td24k(burst_file(station, 0, 2), [FIRST_BURST + 60])
+        calls = {}
+        with patch.object(
+            PhoenixReceiverMetadata,
+            "station_metadata",
+            self._counting("station_metadata", calls),
+        ), patch.object(
+            PhoenixReceiverMetadata,
+            "survey_metadata",
+            self._counting("survey_metadata", calls),
+        ):
+            df = PhoenixCollection(tmp_path).to_dataframe([24000])
+        assert len(df) == 6
+        assert calls == {"station_metadata": 2, "survey_metadata": 2}
+        assert sorted(df.station.unique()) == ["MT001", "MT002"]
+        assert list(df.survey.unique()) == ["TEST"]
+        assert set(df.component) == {"e1"}
+
+    @staticmethod
+    def _without_survey_name(folder: Path, holds: str | None) -> Path:
+        """A station folder whose recmeta.json has no layout.Survey_Name"""
+        write_station(folder, station="MT002")
+        recmeta = json.loads((folder / "recmeta.json").read_text())
+        del recmeta["layout"]["Survey_Name"]
+        (folder / "recmeta.json").write_text(json.dumps(recmeta))
+        if holds == "td_24k":
+            write_td24k(burst_file(folder, 0, 1), [FIRST_BURST])
+        elif holds == "td_150":
+            write_td150(folder / "0" / f"10128_{RECORDING_ID:08X}_0_00000001.td_150")
+        return folder
+
+    @pytest.mark.parametrize("holds", [None, "td_150"])
+    def test_folder_without_rows_needs_no_survey_name(self, tmp_path, holds):
+        """A folder with no file of the rates asked for gives no rows and no error"""
+        station = write_station(tmp_path / "MT001", station="MT001")
+        write_td24k(burst_file(station, 0, 1), [FIRST_BURST, FIRST_BURST + 30])
+        self._without_survey_name(tmp_path / "MT002", holds)
+        df = PhoenixCollection(tmp_path).to_dataframe([24000])
+        assert len(df) == 2
+        assert list(df.station.unique()) == ["MT001"]
+        assert list(df.survey.unique()) == ["TEST"]
+
+    def test_folder_with_rows_needs_a_survey_name(self, tmp_path):
+        """A folder with a file of the rates asked for still needs a survey name"""
+        station = write_station(tmp_path / "MT001", station="MT001")
+        write_td24k(burst_file(station, 0, 1), [FIRST_BURST, FIRST_BURST + 30])
+        self._without_survey_name(tmp_path / "MT002", "td_24k")
+        with pytest.raises(AttributeError, match="Survey_Name"):
+            PhoenixCollection(tmp_path).to_dataframe([24000])
 
 
 class TestCountPastTheEnd:

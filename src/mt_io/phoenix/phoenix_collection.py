@@ -277,9 +277,14 @@ class PhoenixCollection(Collection):
         for folder in station_folders:
             rec_fn = find_receiver_metadata(folder)
             receiver_metadata = self._read_receiver_metadata_json(rec_fn)
-            self.metadata_dict[receiver_metadata.station_metadata.id] = (
-                receiver_metadata
-            )
+            # the station and survey metadata are properties built anew from
+            # the recmeta.json on each call, so their ids are read once a
+            # folder; the survey id and channel map at the folder's first row,
+            # as a folder without rows needs neither
+            station_id = receiver_metadata.station_metadata.id
+            survey_id = channel_map = None
+            folder_read = False
+            self.metadata_dict[station_id] = receiver_metadata
 
             for sr in sample_rates:
                 for fn in folder.rglob(f"*{self._file_extension_map[int(sr)]}"):
@@ -318,16 +323,18 @@ class PhoenixCollection(Collection):
                         ]
 
                     for start, end, n_samples, segment_index in rows:
+                        if not folder_read:
+                            survey_id = receiver_metadata.survey_metadata.id
+                            channel_map = receiver_metadata.channel_map
+                            folder_read = True
                         entry = self.get_empty_entry_dict()
-                        entry["survey"] = receiver_metadata.survey_metadata.id
-                        entry["station"] = receiver_metadata.station_metadata.id
+                        entry["survey"] = survey_id
+                        entry["station"] = station_id
                         entry["run"] = (None,)
                         entry["start"] = start
                         entry["end"] = end
                         entry["channel_id"] = phx_obj.channel_id
-                        entry["component"] = receiver_metadata.channel_map[
-                            phx_obj.channel_id
-                        ]
+                        entry["component"] = channel_map[phx_obj.channel_id]
                         entry["fn"] = fn
                         entry["sample_rate"] = phx_obj.sample_rate
                         entry["file_size"] = phx_obj.file_size
