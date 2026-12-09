@@ -13,6 +13,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import numpy as np
+import pandas as pd
 import pytest
 from mt_metadata.common.mttime import MTime
 from mt_timeseries import ChannelTS
@@ -403,6 +404,140 @@ class TestInventoryReadsIdsOncePerFolder:
         self._without_survey_name(tmp_path / "MT002", "td_24k")
         with pytest.raises(AttributeError, match="Survey_Name"):
             PhoenixCollection(tmp_path).to_dataframe([24000])
+
+
+def burst_inventory(n_bursts: int) -> pd.DataFrame:
+    """An inventory of two stations, two channels and `n_bursts` bursts each"""
+    t0 = pd.Timestamp("2021-04-27T03:25:00+00:00")
+    rows = [
+        dict(
+            station=station,
+            sample_rate=24000,
+            component=component,
+            start=t0 + pd.Timedelta(seconds=30 * k),
+            fn=f"{station}_{k // 12}.td_24k",
+            segment=k % 12,
+            run=(None,),
+        )
+        for station in ("MT001", "MT002")
+        for k in range(n_bursts)
+        for component in ("e1", "h1")
+    ]
+    return pd.DataFrame(rows)
+
+
+class FullLengthComparisons:
+    """Count the comparisons made over a whole frame of `n_rows` rows"""
+
+    def __init__(self, n_rows: int):
+        self.n_rows = n_rows
+        self.count = 0
+        self._original = pd.Series.__eq__
+
+    def __enter__(self):
+        def counted(series, other):
+            if len(series) == self.n_rows:
+                self.count += 1
+            return self._original(series, other)
+
+        self._patch = patch.object(pd.Series, "__eq__", counted)
+        self._patch.start()
+        return self
+
+    def __exit__(self, *args):
+        self._patch.stop()
+
+
+class TestRunsInOnePass:
+    def test_assign_run_names_names(self):
+        """Each burst start of a station is a run, numbered in order"""
+        df = burst_inventory(3)
+        result = PhoenixCollection().assign_run_names(df)
+        for station in ("MT001", "MT002"):
+            sdf = result[result.station == station]
+            assert list(sdf.run) == [
+                "sr24k_0001",
+                "sr24k_0001",
+                "sr24k_0002",
+                "sr24k_0002",
+                "sr24k_0003",
+                "sr24k_0003",
+            ]
+
+    def test_assign_run_names_unnamed_without_start(self):
+        """A row without a start is left unnamed and keeps its number"""
+        df = burst_inventory(3)
+        df.loc[2:3, "start"] = pd.NaT
+        result = PhoenixCollection().assign_run_names(df)
+        assert list(result.run[:6]) == [
+            "sr24k_0001",
+            "sr24k_0001",
+            (None,),
+            (None,),
+            "sr24k_0003",
+            "sr24k_0003",
+        ]
+
+    def test_assign_run_names_repeated_index(self):
+        """Two inventories joined without a new index are named as each alone"""
+        first = burst_inventory(3)
+        second = burst_inventory(2)
+        second["station"] = second.station.str.replace("MT", "MX")
+        df = pd.concat([first, second])
+        pc = PhoenixCollection()
+        result = pc.assign_run_names(df)
+        expected = pd.concat([pc.assign_run_names(first), pc.assign_run_names(second)])
+        assert list(result.index) == list(df.index)
+        assert list(result.station) == list(df.station)
+        assert list(result.run) == list(expected.run)
+        assert result.run.str.startswith("sr24k_").all()
+
+    @pytest.mark.parametrize("method", ["assign_run_names", "get_runs"])
+    def test_whole_frame_filters_do_not_grow_with_runs(self, method):
+        """The whole frame is filtered once per station, not once per run"""
+        counts = []
+        for n_bursts in (5, 40):
+            pc = PhoenixCollection()
+            df = burst_inventory(n_bursts)
+            if method == "get_runs":
+                df = pc.assign_run_names(df)
+                pc.to_dataframe = lambda **kwargs: df
+            with FullLengthComparisons(len(df)) as comparisons:
+                if method == "get_runs":
+                    runs = pc.get_runs([24000])
+                    assert [len(runs[s]) for s in runs] == [n_bursts, n_bursts]
+                else:
+                    pc.assign_run_names(df)
+            counts.append(comparisons.count)
+        assert counts[0] == counts[1]
+
+    def test_get_runs_rows(self):
+        """A run holds each component's rows at its earliest start, in order"""
+        df = pd.DataFrame(
+            {
+                "station": ["MT001"] * 7,
+                "run": ["sr150_0001"] * 5 + ["sr150_0002"] * 2,
+                "component": ["h1", "e1", "h1", "e1", "e2", "e1", "h1"],
+                "start": pd.to_datetime(
+                    [
+                        "2019-09-06T01:10:00",
+                        "2019-09-06T01:00:00",
+                        "2019-09-06T01:00:00",
+                        "2019-09-06T01:10:00",
+                        "2019-09-06T01:20:00",
+                        "2019-09-06T02:00:00",
+                        "2019-09-06T02:00:00",
+                    ]
+                ),
+            }
+        )
+        pc = PhoenixCollection()
+        pc.to_dataframe = lambda **kwargs: df
+        runs = pc.get_runs([150])["MT001"]
+        assert list(runs) == ["sr150_0001", "sr150_0002"]
+        assert list(runs["sr150_0001"].index) == [2, 1, 4]
+        assert list(runs["sr150_0001"].component) == ["h1", "e1", "e2"]
+        assert list(runs["sr150_0002"].index) == [5, 6]
 
 
 class TestCountPastTheEnd:

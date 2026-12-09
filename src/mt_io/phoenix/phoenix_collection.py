@@ -461,19 +461,21 @@ class PhoenixCollection(Collection):
                             "run",
                         ] = f"sr{run_stem}_{count:0{zeros}}"
 
-                # segmented data
+                # segmented data: a run per distinct start, numbered in the
+                # order the starts first appear, named in one pass; a row
+                # without a start keeps its number but is left unnamed; rows
+                # are set by position, as the index may repeat a label
                 else:
-                    starts = rdf.loc[
-                        (rdf.station == station) & (rdf.sample_rate == sr),
-                        "start",
-                    ].unique()
-                    for ii, s in enumerate(starts, 1):
-                        rdf.loc[
-                            (rdf.station == station)
-                            & (rdf.start == s)
-                            & (rdf.sample_rate == sr),
-                            "run",
-                        ] = f"sr{run_stem}_{ii:0{zeros}}"
+                    rows = np.flatnonzero(
+                        ((rdf.station == station) & (rdf.sample_rate == sr)).to_numpy()
+                    )
+                    starts = rdf["start"].iloc[rows]
+                    codes, _ = pd.factorize(starts, use_na_sentinel=False)
+                    named = starts.notna().to_numpy()
+                    rdf.iloc[rows[named], rdf.columns.get_loc("run")] = np.array(
+                        [f"sr{run_stem}_{code + 1:0{zeros}}" for code in codes[named]],
+                        dtype=object,
+                    )
 
         return rdf
 
@@ -596,23 +598,27 @@ class PhoenixCollection(Collection):
 
         for station in sorted(df.station.unique()):
             run_dict[station] = OrderedDict()
+            station_df = df[df.station == station]
+
+            # need to get the earliest file for each component separately:
+            # in one pass over the station, the rows at each run and
+            # component's earliest start, the components of a run in the
+            # order they first appear in its rows
+            keys = [station_df.run, station_df.component]
+            first_start = station_df.groupby(keys, sort=False)["start"].transform(
+                "min"
+            )
+            position = pd.Series(np.arange(len(station_df)), index=station_df.index)
+            first_position = position.groupby(keys, sort=False).transform("min")
+            keep = (station_df.start == first_start).to_numpy()
+            order = np.argsort(first_position.to_numpy()[keep], kind="stable")
+            selected = station_df[keep].iloc[order]
+            runs = dict(list(selected.groupby("run", sort=False)))
 
             for run_id in sorted(
-                df[df.station == station].run.unique(),
+                station_df.run.unique(),
                 key=lambda x: x[-run_name_zeros:],
             ):
-                run_df = df[(df.station == station) & (df.run == run_id)]
-
-                first_row_list = []
-                for comp in run_df.component.unique():
-                    comp_df = run_df[run_df.component == comp]
-                    comp_df = comp_df[comp_df.start == comp_df.start.min()]
-                    first_row_list.append(comp_df)
-
-                # run_dict[station][run_id] = run_df[
-                #     run_df.start == run_df.start.min()
-                # ]
-                # need to get the earliest file for each component separately
-                run_dict[station][run_id] = pd.concat(first_row_list)
+                run_dict[station][run_id] = runs.get(run_id, station_df.iloc[:0])
 
         return run_dict
