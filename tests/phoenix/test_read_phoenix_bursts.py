@@ -540,6 +540,25 @@ class TestRunsInOnePass:
         assert list(runs["sr150_0002"].index) == [5, 6]
 
 
+class TestRunOrderPastTheNameWidth:
+    def test_runs_past_9999_come_last(self):
+        """Run 10000 follows run 9999, as a recording of 3.5 days at 30 s has"""
+        names = ["sr24k_0001", "sr150_0001", "sr24k_0002", "sr24k_9999"]
+        names += ["sr24k_10000", "sr24k_10001"]
+        t0 = pd.Timestamp("2021-04-27T03:25:00+00:00")
+        df = pd.DataFrame(
+            {
+                "station": ["MT001"] * len(names),
+                "run": names,
+                "component": ["e1"] * len(names),
+                "start": [t0 + pd.Timedelta(seconds=30 * k) for k in range(len(names))],
+            }
+        )
+        pc = PhoenixCollection()
+        pc.to_dataframe = lambda **kwargs: df
+        assert list(pc.get_runs([150, 24000])["MT001"]) == names
+
+
 class TestCountPastTheEnd:
     @staticmethod
     def _cut(path: Path, count: int = 1121984524, keep: int = 300) -> Path:

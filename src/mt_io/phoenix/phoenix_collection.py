@@ -615,9 +615,10 @@ class PhoenixCollection(Collection):
             selected = station_df[keep].iloc[order]
             runs = dict(list(selected.groupby("run", sort=False)))
 
+            # by run number, so that sr24k_10000 follows sr24k_9999
             for run_id in sorted(
                 station_df.run.unique(),
-                key=lambda x: x[-run_name_zeros:],
+                key=lambda x: (len(x.rsplit("_", 1)[-1]), x.rsplit("_", 1)[-1]),
             ):
                 run_dict[station][run_id] = runs.get(run_id, station_df.iloc[:0])
 
