@@ -367,7 +367,7 @@ def expected_filter_names():
             "mtu-5c_rmt03_10128_h2_10000hz_lowpass",
         ],
         "1": [
-            "dipole_100m",
+            "dipole_100.00m",
             "mv_to_v",
             "mtu-5c_rmt03_10128_e1_10000hz_lowpass",
         ],
@@ -377,7 +377,7 @@ def expected_filter_names():
             "mtu-5c_rmt03_10128_h1_10000hz_lowpass",
         ],
         "4": [
-            "dipole_100m",
+            "dipole_100.00m",
             "mv_to_v",
             "mtu-5c_rmt03_10128_e2_10000hz_lowpass",
         ],

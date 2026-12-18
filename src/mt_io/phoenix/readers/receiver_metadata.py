@@ -379,16 +379,15 @@ class PhoenixReceiverMetadata:
             c.channel_number = self.get_ch_index(tag)
             self._note_polarity(c, ch)
             c.dipole_length = ch.length1 + ch.length2
-            # the dipole stage is named for the whole length, so that two
-            # dipoles of different length never share a filter name
-            length = str(float(c.dipole_length)).removesuffix(".0")
             c.units = "V"
             c.time_period.start = self.obj.start
             c.time_period.end = self.obj.stop
-            # stages from the field to the recorded volts
+            # stages from the field to the recorded volts; the dipole stage
+            # is named with the length to the centimetre, so it never takes
+            # the name of the stage that ran the other way
             c.filters = [
                 AppliedFilter(  # type: ignore[call-arg]
-                    name=f"dipole_{length}m",
+                    name=f"dipole_{c.dipole_length:.2f}m",
                     applied=True,
                     stage=1,
                 ),

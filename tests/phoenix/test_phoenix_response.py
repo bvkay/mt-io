@@ -287,11 +287,27 @@ class TestDipoleNames:
 
     def test_lengths_that_differ_by_part_of_a_metre(self, tmp_path):
         """Dipoles of 48.5 m and 48 m get filters of their own"""
-        assert self._dipoles(tmp_path, (48.5, 48.0)) == ["dipole_48.5m", "dipole_48m"]
+        assert self._dipoles(tmp_path, (48.5, 48.0)) == [
+            "dipole_48.50m",
+            "dipole_48.00m",
+        ]
 
-    def test_whole_lengths_keep_their_names(self, tmp_path):
-        """A dipole of a whole number of metres is named as before"""
-        assert self._dipoles(tmp_path, (100.0, 85.0)) == ["dipole_100m", "dipole_85m"]
+    def test_whole_lengths(self, tmp_path):
+        """A dipole of a whole number of metres is named to the centimetre"""
+        assert self._dipoles(tmp_path, (100.0, 85.0)) == [
+            "dipole_100.00m",
+            "dipole_85.00m",
+        ]
+
+    @pytest.mark.parametrize("lengths", [(100.0, 85.0), (48.5, 48.0), (0.5, 1.0)])
+    def test_names_differ_from_the_stage_that_ran_the_other_way(
+        self, tmp_path, lengths
+    ):
+        """No name is one the dipole stage had when it ran to the field"""
+        names = self._dipoles(tmp_path, lengths)
+        assert names == [f"dipole_{length:.2f}m" for length in lengths]
+        old = {f"dipole_{int(length)}m" for length in lengths}
+        assert not old.intersection(names)
 
 
 class TestBinaryCalibration:
